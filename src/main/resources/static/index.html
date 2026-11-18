@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>少件申报 · 订单售后</title>
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="brand"><span aria-hidden="true" class="mark">单</span><strong>订单售后台</strong><span class="example">演示环境</span></div>
+    <div class="account"><span id="account"></span><button id="logout" class="quiet" hidden>退出</button></div>
+  </header>
+  <main>
+    <p id="notice" class="notice" role="status" aria-live="polite"></p>
+    <section id="customer" hidden>
+      <h1>少件申报</h1>
+      <p class="intro">核对已签收订单，说明少了什么。提交后可在本页查看客服处理进度。</p>
+      <div class="customer-layout">
+        <section class="sheet order-panel" aria-labelledby="orders-title">
+          <h2 id="orders-title">我的订单</h2>
+          <label for="order">选择订单</label>
+          <select id="order"></select>
+          <p id="order-state" class="badge"></p>
+          <ul id="order-items" class="ruled"></ul>
+        </section>
+        <div class="workflow">
+          <section class="sheet" aria-labelledby="form-title">
+            <h2 id="form-title">直接填写申报</h2>
+            <form id="manual" class="form">
+              <label for="item">少件商品</label><select id="item" required></select>
+              <label for="quantity">少了几件</label><input id="quantity" type="number" min="1" value="1" required>
+              <label for="description">情况说明</label>
+              <textarea id="description" rows="3" required maxlength="500" placeholder="例如：收到包裹后，发现数据线只有两根。"></textarea>
+              <button type="submit" id="manual-submit">提交工单</button>
+            </form>
+          </section>
+          <section class="sheet assistant" aria-labelledby="assistant-title">
+            <h2 id="assistant-title">让 AI 帮我核对 <span class="badge">可选</span></h2>
+            <p>助手只能查单、引用演示条款和整理草稿。不要输入地址、电话或其他个人信息。</p>
+            <form id="chat" class="form">
+              <label for="message">给助手的描述</label>
+              <textarea id="message" maxlength="500" rows="3" required disabled placeholder="我想申报少件，明细101，少了1件，情况：盒子里只有两件"></textarea>
+              <button id="chat-submit" type="submit" class="quiet" disabled>发送给助手</button>
+            </form>
+            <p id="ai-status" role="status" aria-live="polite"></p>
+            <ul id="citations" class="ruled"></ul>
+            <div id="draft" class="draft" hidden>
+              <h3>核对工单草稿</h3><p id="draft-state"></p>
+              <p>请核对下方商品、数量和描述。编辑已保存草稿后，须先保存新版再确认。</p>
+              <form id="draft-form" class="form">
+                <label for="draft-item">草稿商品</label><select id="draft-item" required></select>
+                <label for="draft-quantity">草稿少件数量</label>
+                <input id="draft-quantity" type="number" min="1" required>
+                <label for="draft-description">草稿情况说明</label>
+                <textarea id="draft-description" rows="3" maxlength="500" required></textarea>
+                <button type="submit" id="draft-save" class="quiet">保存草稿</button>
+                <button type="button" id="confirm" disabled>确认并建单</button>
+              </form>
+            </div>
+          </section>
+        </div>
+      </div>
+      <section class="sheet tickets" aria-labelledby="tickets-title">
+        <h2 id="tickets-title">我的工单</h2>
+        <ul id="customer-tickets" class="ruled"></ul>
+        <div id="customer-detail" aria-live="polite"></div>
+      </section>
+    </section>
+    <section id="support" hidden>
+      <h1>客服处理台</h1>
+      <p class="intro">处理待受理及进行中的少件工单。结案不代表退款或补寄。</p>
+      <div class="customer-layout">
+        <section class="sheet"><h2>待处理队列</h2><button id="refresh-support" class="quiet">刷新队列</button><ul id="support-tickets" class="ruled"></ul></section>
+        <section class="sheet"><h2>工单详情</h2><div id="support-detail" aria-live="polite">请选择待处理工单。</div></section>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
