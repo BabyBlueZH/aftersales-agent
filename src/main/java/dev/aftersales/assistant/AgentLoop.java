@@ -16,9 +16,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -59,6 +60,11 @@ final class AgentLoop {
 
     Reply run(ModelGateway model, long orderId, Supplier<OrderQuery.OrderDetail> lookup,
               List<String> userTurns, List<PolicyCatalog.Citation> clauses) {
+        return run(model, orderId, lookup, userTurns, clauses, () -> {});
+    }
+
+    Reply run(ModelGateway model, long orderId, Supplier<OrderQuery.OrderDetail> lookup,
+              List<String> userTurns, List<PolicyCatalog.Citation> clauses, Runnable orderChecked) {
         if (model == null) {
             return manual("MODEL_DISABLED");
         }
@@ -66,25 +72,45 @@ final class AgentLoop {
             return manual("NO_POLICY");
         }
         var deadline = System.nanoTime() + totalBudget.toNanos();
-        try {
-            var work = workers.submit(() -> exchange(model, orderId, lookup, userTurns, clauses, deadline));
-            try {
-                return work.get(Math.max(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
-            } catch (TimeoutException failure) {
-                work.cancel(true);
-                return manual("TIMEOUT");
-            } catch (InterruptedException failure) {
-                work.cancel(true);
-                Thread.currentThread().interrupt();
-                return manual("INTERRUPTED");
-            } catch (ExecutionException failure) {
-                LOG.warn("Assistant turn failed: {}", failure.getCause().getClass().getSimpleName());
-                return manual("MODEL_ERROR");
+        var updates = new LinkedBlockingQueue<Update>();
+        Supplier<OrderQuery.OrderDetail> observedLookup = () -> {
+            var order = lookup.get();
+            updates.add(Update.ORDER_CHECKED);
+            return order;
+        };
+        var work = new FutureTask<>(() -> exchange(model, orderId, observedLookup, userTurns, clauses, deadline)) {
+            @Override
+            protected void done() {
+                updates.add(Update.DONE);
             }
+        };
+        try {
+            workers.execute(work);
+            while (true) {
+                var remaining = deadline - System.nanoTime();
+                var update = remaining > 0 ? updates.poll(remaining, TimeUnit.NANOSECONDS) : null;
+                if (update == null) {
+                    return manual("TIMEOUT");
+                }
+                if (update == Update.DONE) {
+                    return work.get();
+                }
+                orderChecked.run();
+            }
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+            return manual("INTERRUPTED");
+        } catch (ExecutionException failure) {
+            LOG.warn("Assistant turn failed: {}", failure.getCause().getClass().getSimpleName());
+            return manual("MODEL_ERROR");
         } catch (RejectedExecutionException failure) {
             return manual("BUSY");
+        } finally {
+            work.cancel(true);
         }
     }
+
+    private enum Update { ORDER_CHECKED, DONE }
 
     private Reply exchange(ModelGateway model, long orderId, Supplier<OrderQuery.OrderDetail> lookup,
                            List<String> userTurns, List<PolicyCatalog.Citation> clauses, long deadline) {

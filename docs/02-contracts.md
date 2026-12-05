@@ -29,6 +29,7 @@
 | `GET /api/support/tickets`、`GET /api/support/tickets/{id}` | 客服队列及工单详情 |
 | `PATCH /api/support/tickets/{id}/status` | 客服提交下一步 `status` |
 | `POST /api/assistant/chat` | 当前订单 `orderId`、用户 `message`，可用 `resetContext` 清除同订单历史；返回引用、追问、建议或降级 |
+| `POST /api/assistant/events` | 工作台使用的 SSE 入口，沿用原会话和角色规则；事件与请求详见 [AG-UI 接入和验收](08-ag-ui-acceptance.md) |
 | `POST /api/tickets/drafts` | 用户保存草稿，字段与手动建单相同，不写工单 |
 | `PUT /api/tickets/drafts/{id}` | 发送当前 `version` 和编辑后的 `submission` |
 | `POST /api/tickets/drafts/{id}/confirm` | 确认指定 `version`；同版本重试返回原工单号 |

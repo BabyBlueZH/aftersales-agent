@@ -1,24 +1,14 @@
 # 订单售后工单系统（含受控 AI 助手）
 
-一个面向电商售后的 Java 单体应用，覆盖「少件申报 → 客服受理 → 用户查进度」。AI 可查本人订单、引用条款并生成草稿；**用户确认后，Java 后端才正式建单**。关闭模型后，手动流程仍可运行。
+面向 Java 后端实习的独立作品集项目。首版只处理已签收订单的少件申报：用户提交、客服处理、用户查进度。AI 可查本人订单、引用条款、追问信息并建议草稿；它不能建单、改状态、承诺退款。关闭模型后，手动流程应独立可用。
 
-**技术栈：** Java 21 · Spring Boot 4.1.2 · Spring Security · MyBatis-Plus · MySQL 8.0 · Flyway · LangChain4j
-
-## 工程亮点
-
-| 能力 | 实现与验证 |
-| --- | --- |
-| 防止重复建单 | 草稿版本校验、事务行锁与数据库唯一约束。真实 MySQL 上 8 路并发确认只落一单，均返回同一单号。 |
-| 订单归属与状态流转 | 从登录态取得身份，用户只能查询自己的订单和工单；客服按顺序变更状态，同事务记录状态历史。 |
-| 受控工具调用 | Java 执行经校验的只读工具，限制轮次与总时长；超时提示手动申报，模型不能建单或修改工单状态。 |
-
-## 演示
-
-![演示：引用售后条款并保存草稿，等待用户确认](docs/demo-draft.png)
-
-截图使用 Mock 和虚构订单，展示草稿已保存、尚未建单。
+- Java 21 · Maven · Spring Boot 4.1.2 · MyBatis-Plus Boot 4 starter 3.5.18.1 · MySQL 8.0 · LangChain4j 1.23.0。
+- Java 单体。首版不依赖 Python 服务、Redis、MQ、MCP、向量库或多 Agent。
+- 默认用 Mock 演示；DeepSeek 官方 API 的 `deepseek-flash`（非思考模式）已通过浏览器闭环验收。演示只用虚构数据。
 
 ## 一键演示
+
+[桌面工作台截图](docs/demo-workspace.png) · [客服处理台](docs/demo-support.png) · [手机界面](docs/demo-mobile.png)
 
 安装 JDK 21、Maven 和 MySQL Server 8.0 后，在项目目录的 PowerShell 运行：
 
@@ -40,11 +30,26 @@ mvn -B -ntp test
 
 普通 Maven 测试默认跳过真实数据库测试。脚本用 MySQL 安装目录中的 `mysqld.exe` 启动临时本地实例并运行集成测试，不使用已运行的课程数据库，无需提供 root 密码。应用运行配置通过 `AFTERSALES_DB_URL`、`AFTERSALES_DB_USER`、`AFTERSALES_DB_PASSWORD` 提供，不提交密码或模型 Key。
 
-## 验证结果
+## 工作台实时进度与复跑
+
+工作台以 SSE 展示「正在核对 → 已核对本人订单 → 本轮结果」，使用 AG-UI 的运行事件和一个订单核对扩展事件。模型只查询和提出草稿建议；保存草稿不建单，只有用户点击确认才调用原有版本化确认接口。手动申报不依赖助手。
+
+在有 Node.js 24 和 Chrome 的 Windows 上，从项目根目录执行。每条命令各起一个空的临时 MySQL 实例，由 Flyway 建表并装载虚构订单；浏览器检查结束后清理临时环境。非默认浏览器安装位置可传 `-ChromiumPath`。
+
+```powershell
+.\scripts\Test-LocalMySql.ps1 -BrowserCheck mock
+.\scripts\Test-LocalMySql.ps1 -BrowserCheck deepseek  # 需要新终端继承 DEEPSEEK_API_KEY；可能产生费用
+```
+
+- **Mock 实测**：临时 MySQL 套件 16 项全通过。客户端在 Mock 最终答复前收到进度；他人订单返回 404；超时后手动申报成功。Chrome 验证保存草稿前后都是 0 张，点击后 1 张，同版本重放仍为 1 张且工单号相同。
+- **DeepSeek 实测**：真实 Chrome 访问本机工作台，模型查本人订单 1001 并返回明细 101、少 1 件的草稿。确认前 0 张，点击后 1 张；同一请求重放返回 HTTP 200 和相同工单号。MySQL 最终 1 张工单、1 条初始历史。
+- **未验范围**：未对异常流的 `RUN_ERROR` 做故障注入，未做公网代理/负载测试；不宣称兼容完整 AG-UI SDK。脱敏证据、事件与边界见[工作台验收记录](docs/08-ag-ui-acceptance.md)。
+
+**亲手复跑一条**：按「一键演示」启动空库 Mock，以 `customer-a` 登录，选订单 `1001` →「填入示例」→「发送给助手」→「保存草稿」。此时下方仍无工单；点击「确认并建单」后应只出现一张。要检查同版本重放，用上面的 Mock 浏览器命令；它会重放实际捕获的确认请求并核对 MySQL。
+
+## 当前进度
 
 已在 Windows 的 JDK 21.0.4、Maven 3.9.11、MySQL 8.0.43 上验证：应用启动、Mapper 查询与事务回滚；手动闭环、权限和状态校验；Mock 工具往返、跨订单会话隔离、超时降级；8 路并发确认仅创建一张工单。真实 DeepSeek 也已通过「查询样例订单 → 回传工具结果 → 返回合法草稿」的冒烟验证，未写入工单。
-
-同一模型、同一组 11 题，各跑一轮：全量条款 **8/11**，轻量检索 **9/11**。累计传入条款数为 **33 对 14**，不是 token 用量；小样本结果不代表通用准确率。见[验收记录](docs/04-demo-evaluation.md)。
 
 ## 真模型与评测
 
@@ -64,8 +69,14 @@ finally { Remove-Item Env:AFTERSALES_LIVE_EVAL }
 
 真实调用可能产生费用。将 `AFTERSALES_ASSISTANT_MODE` 设为 `deepseek` 可用真模型启动演示。无 Key 时，`mvn '-Dtest=DeepSeekWireContractTest' test` 仅验证本地模拟端点的 HTTP 协议，不替代真模型验收。实测分数和失分原因见[验收清单](docs/04-demo-evaluation.md)。
 
-## 技术文档
+## 设计文档
 
 1. [架构与范围](docs/01-architecture.md)
 2. [接口与事务契约](docs/02-contracts.md)
-3. [测试验收与模型评测](docs/04-demo-evaluation.md)
+3. [分段实施路线](docs/03-roadmap.md)
+4. [演示与验收清单](docs/04-demo-evaluation.md)
+5. [界面规范](docs/05-interface.md)
+6. [3–5 分钟演示脚本](docs/06-demo-script.md)
+7. [8 课逐步讲解：按请求读代码、动手验收和面试复述](docs/07-project-walkthrough.md)
+8. [最小 AG-UI 事件、验收步骤和脱敏输出](docs/08-ag-ui-acceptance.md)
+

@@ -3,11 +3,14 @@ package dev.aftersales;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.aftersales.assistant.AssistantIntegrationSetup;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.net.CookieManager;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -26,7 +29,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = {"AFTERSALES_DEMO_PASSWORD=local-integration-test-only", "aftersales.assistant.budget=350ms",
+        properties = {"AFTERSALES_DEMO_PASSWORD=local-integration-test-only", "aftersales.assistant.budget=2s",
                 "aftersales.assistant.mode=off"})
 @ActiveProfiles("demo")
 @Import(AssistantIntegrationSetup.class)
@@ -37,6 +40,9 @@ class ManualOrderIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    @Autowired
+    private CountDownLatch streamFinalReply;
 
     private final JsonMapper json = JsonMapper.builder().build();
 
@@ -195,6 +201,102 @@ class ManualOrderIntegrationTest {
         assertThat(home.statusCode()).isEqualTo(200);
         assertThat(home.body()).contains("直接填写申报", "确认并建单");
         assertThat(send(customer, "/app.js", null).statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void streamsOwnedOrderProgressBeforeMockFinishesAndConfirmsOnlyOnExplicitRequest() throws Exception {
+        var customer = login("customer-a");
+        var support = login("support");
+        var rejectedBody = runInput(1002, "我想申报少件");
+        var rejected = send(customer, "/api/assistant/events", rejectedBody);
+        assertThat(rejected.statusCode()).isEqualTo(404);
+        assertThat(rejected.body()).doesNotContain("RUN_STARTED", "便携插座", "\"itemId\":201");
+        assertThat(send(support, "/api/assistant/events", rejectedBody).statusCode()).isEqualTo(403);
+        var noCsrf = HttpRequest.newBuilder(uri("/api/assistant/events")).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(rejectedBody)).build();
+        assertThat(customer.client().send(noCsrf, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(403);
+
+        var before = ticketCount();
+        JsonNode reply;
+        try (var stream = openRun(customer, runInput(1001, "我想申报少件，明细101，少了1件，情况：流式验收样例"))) {
+            assertThat(readEvent(stream).path("type").asString()).isEqualTo("RUN_STARTED");
+            var progress = readEvent(stream);
+            assertThat(progress.path("type").asString()).isEqualTo("CUSTOM");
+            assertThat(progress.path("name").asString()).isEqualTo("aftersales.order_checked");
+            assertThat(streamFinalReply.getCount()).isEqualTo(1);
+            streamFinalReply.countDown();
+            reply = finishedReply(stream);
+        } finally {
+            streamFinalReply.countDown();
+        }
+        assertThat(reply.path("kind").asString()).isEqualTo("DRAFT");
+        assertThat(reply.path("suggestion").path("itemId").longValue()).isEqualTo(101);
+        assertThat(reply.path("suggestion").path("orderId").longValue()).isEqualTo(1001);
+        assertThat(ticketCount()).isEqualTo(before);
+
+        var saved = send(customer, "/api/tickets/drafts", reply.path("suggestion").toString());
+        assertThat(saved.statusCode()).isEqualTo(201);
+        var draftId = json.readTree(saved.body()).path("id").asString();
+        assertThat(ticketCount()).isEqualTo(before);
+        var confirmPath = "/api/tickets/drafts/" + draftId + "/confirm";
+        var first = send(customer, confirmPath, "{\"version\":1}");
+        var replay = send(customer, confirmPath, "{\"version\":1}");
+        assertThat(first.statusCode()).isEqualTo(200);
+        assertThat(replay.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(first.body()).path("ticketId").asString()).isNotBlank()
+                .isEqualTo(json.readTree(replay.body()).path("ticketId").asString());
+        assertThat(ticketCount()).isEqualTo(before + 1);
+    }
+
+    @Test
+    void streamsTimeoutThenAllowsManualSubmission() throws Exception {
+        var customer = login("customer-a");
+        var before = ticketCount();
+        try (var stream = openRun(customer, runInput(1001, "少件超时样例"))) {
+            assertThat(readEvent(stream).path("type").asString()).isEqualTo("RUN_STARTED");
+            var fallback = finishedReply(stream);
+            assertThat(fallback.path("kind").asString()).isEqualTo("TIMEOUT");
+            assertThat(fallback.path("suggestion").isNull()).isTrue();
+        }
+        assertThat(ticketCount()).isEqualTo(before);
+        assertThat(send(customer, "/api/tickets", request(1001, 101, "1")).statusCode()).isEqualTo(201);
+        assertThat(ticketCount()).isEqualTo(before + 1);
+    }
+
+    private BufferedReader openRun(Session session, String body) throws Exception {
+        var request = HttpRequest.newBuilder(uri("/api/assistant/events")).timeout(Duration.ofSeconds(15))
+                .header("Accept", "text/event-stream").header("Content-Type", "application/json")
+                .header(session.csrfHeader(), session.csrfToken()).POST(HttpRequest.BodyPublishers.ofString(body)).build();
+        var response = session.client().send(request, HttpResponse.BodyHandlers.ofInputStream());
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.headers().firstValue("Content-Type").orElseThrow()).startsWith("text/event-stream");
+        return new BufferedReader(new InputStreamReader(response.body(), StandardCharsets.UTF_8));
+    }
+
+    private JsonNode readEvent(BufferedReader stream) throws Exception {
+        var line = stream.readLine();
+        assertThat(line).startsWith("data: ");
+        assertThat(stream.readLine()).isEmpty();
+        return json.readTree(line.substring("data: ".length()));
+    }
+
+    private JsonNode finishedReply(BufferedReader stream) throws Exception {
+        var terminal = readEvent(stream);
+        assertThat(terminal.path("type").asString()).isEqualTo("RUN_FINISHED");
+        assertThat(terminal.path("runId").asString()).isEqualTo("test-run");
+        assertThat(terminal.path("threadId").asString()).isEqualTo("test-thread");
+        assertThat(stream.readLine()).isNull();
+        return terminal.path("result");
+    }
+
+    private String runInput(long orderId, String message) {
+        return """
+                {"threadId":"test-thread","runId":"test-run","turn":{"orderId":%d,"message":%s,"resetContext":true}}
+                """.formatted(orderId, json.writeValueAsString(message));
+    }
+
+    private int ticketCount() {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM aftersales_ticket", Integer.class);
     }
 
     private HttpResponse<String> chat(Session session, long orderId, String message) throws Exception {
